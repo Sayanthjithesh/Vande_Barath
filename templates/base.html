@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Vande Barath{% endblock %}</title>
+    <script>document.documentElement.classList.add("page-loading");</script>
+    <link href="https://fonts.googleapis.com/css2?family=Lora:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+<div class="page-loader" role="status" aria-live="polite" aria-label="Loading Vande Barath">
+    <div class="page-loader-content">
+        <div class="page-loader-brand"><span>Vande</span> <span>Barath</span></div>
+        <span class="page-loader-flag" aria-hidden="true"></span>
+    </div>
+</div>
+<header class="site-header">
+    <a class="brand" href="{{ url_for('home') }}" aria-label="Vande Barath home">
+        <img class="brand-logo" src="{{ url_for('static', filename='images/vande-barath-logo.png') }}" alt="">
+    </a>
+    <nav class="main-nav">
+        <a class="nav-link {% if request.endpoint == 'home' %}active{% endif %}" href="{{ url_for('home') }}">Book a journey</a>
+        <a class="nav-link" href="{{ url_for('home') }}#journey-help">Travel help</a>
+        <a class="nav-link" href="{{ url_for('pnr_status') }}">PNR status</a>
+        <a class="nav-link {% if request.endpoint in ('dashboard', 'bookings') %}active{% endif %}" href="{{ url_for('bookings') }}">Bookings</a>
+    </nav>
+    <a class="account-link" href="{{ url_for('dashboard') if session.get('user_id') else url_for('account') }}">
+        {{ session.get('user_name', 'My account') }}
+    </a>
+</header>
+
+{% set current_step = {'home': 1, 'search': 2, 'route': 2, 'seat_map': 3, 'pnr_status': 4}.get(request.endpoint) %}
+{% if current_step %}
+<nav class="booking-stepper" aria-label="Booking progress">
+    {% set step_labels = ['Search journey', 'Choose train', 'Select seats', 'Confirmation'] %}
+    <ol>
+        {% for label in step_labels %}
+        <li class="step-item {% if loop.index < current_step %}complete{% elif loop.index == current_step %}current{% else %}pending{% endif %}"
+            {% if loop.index == current_step %}aria-current="step"{% endif %}>
+            <span class="step-number" aria-hidden="true">{% if loop.index < current_step %}&#10003;{% else %}{{ loop.index }}{% endif %}</span>
+            <span class="step-label">{{ label }}</span>
+            {% if not loop.last %}<span class="step-connector" aria-hidden="true"></span>{% endif %}
+        </li>
+        {% endfor %}
+    </ol>
+</nav>
+{% endif %}
+
+<main>
+    {% block content %}{% endblock %}
+</main>
+
+<footer class="site-footer">
+    <a class="brand footer-brand" href="{{ url_for('home') }}" aria-label="Vande Barath home">
+        <img class="brand-logo" src="{{ url_for('static', filename='images/vande-barath-logo.png') }}" alt="">
+    </a>
+    <span>Plan thoughtfully. Travel well.</span>
+</footer>
+
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+
+{% block title %}Vande Barath | Book Your Train{% endblock %}
+
+{% block content %}
+<section class="hero">
+    <div class="hero-copy">
+        <div class="eyebrow"><span class="eyebrow-line"></span> TRAIN RESERVATIONS</div>
+        <h1 class="opening-title"><span>Vande Barath</span></h1>
+        <h1>Search trains.<br><em>Book your seats.</em></h1>
+        <p>Choose your stations and travel date to see available services and departure times.</p>
+    </div>
+    <div class="journey-card">
+        <div class="card-topline">
+            <div>
+                <span class="section-kicker">PLAN YOUR TRIP</span>
+                <h2>Search available trains</h2>
+            </div>
+        </div>
+        <form action="{{ url_for('search') }}" method="get" class="search-form">
+            <div class="station-fields">
+                <div class="field station-field">
+                    <label class="field-label" for="from-station">FROM STATION</label>
+                    <select id="from-station" name="from" class="station-select" required>
+                        <option value="" selected disabled>Choose departure station</option>
+                        {% for station in stations %}
+                        <option value="{{ station.station_code }}" {% if from_code == station.station_code %}selected{% endif %}>{{ station.station_name }} ({{ station.station_code }}) · {{ station.state_name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <button class="swap-button" type="button" aria-label="Swap stations">⇄</button>
+                <div class="field station-field">
+                    <label class="field-label" for="to-station">DESTINATION STATION</label>
+                    <select id="to-station" name="to" class="station-select" required>
+                        <option value="" selected disabled>Choose destination station</option>
+                        {% for station in stations %}
+                        <option value="{{ station.station_code }}" {% if to_code == station.station_code %}selected{% endif %}>{{ station.station_name }} ({{ station.station_code }}) · {{ station.state_name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+            <div class="search-bottom">
+                <div class="field date-field">
+                    <label class="field-label" for="journey-date">JOURNEY DATE</label>
+                    <input id="journey-date" type="date" name="date" value="{{ journey_date or '' }}" required>
+                </div>
+                <button class="primary-button search-button" type="submit">Find trains <span>→</span></button>
+            </div>
+        </form>
+    </div>
+</section>
+
+<section class="hero-ads" aria-label="Vande Bharat services">
+    <div class="ad-carousel" role="region" aria-label="Vande Bharat railway services">
+        <div class="ad-track" id="ad-track"></div>
+        <button class="ad-prev" type="button" aria-label="Previous">‹</button>
+        <button class="ad-next" type="button" aria-label="Next">›</button>
+        <div class="ad-dots" id="ad-dots" role="tablist"></div>
+    </div>
+</section>
+
+<section class="benefit-strip">
+    <article class="benefit-item">
+        <span class="benefit-icon route-icon">⌁</span>
+        <div><b>See the whole way</b><span>Full scheduled stop sequence</span></div>
+    </article>
+    <article class="benefit-item">
+        <span class="benefit-icon seat-icon">▦</span>
+        <div><b>Choose your place</b><span>3D coach seat map</span></div>
+    </article>
+    <article class="benefit-item">
+        <span class="benefit-icon map-icon">⌖</span>
+        <div><b>Understand your route</b><span>Station coordinates on map</span></div>
+    </article>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const ads = {{ ads | tojson | safe }};
+const track = document.getElementById("ad-track");
+const dots = document.getElementById("ad-dots");
+let index = 0;
+let timer;
+
+function render() {
+    track.innerHTML = "";
+    dots.innerHTML = "";
+    ads.forEach((ad, i) => {
+        const slide = document.createElement("div");
+        slide.className = "ad-slide";
+        slide.innerHTML = `
+            <img src="${ad.image_url}" alt="${ad.title}" loading="lazy">
+            <a href="${ad.click_url}" class="ad-link"></a>
+            <div class="ad-content">
+                <h3 class="ad-title">${ad.title}</h3>
+                <p class="ad-subtitle">${ad.subtitle}</p>
+            </div>
+        `;
+        track.append(slide);
+        const dot = document.createElement("button");
+        dot.className = "ad-dot" + (i === index ? " active" : "");
+        dot.onclick = () => goTo(i);
+        dots.append(dot);
+    });
+    update();
+}
+
+function update() {
+    track.style.transform = `translateX(-${index * 100}%)`;
+    document.querySelectorAll(".ad-dot").forEach((d, i) => {
+        d.classList.toggle("active", i === index);
+    });
+}
+
+function goTo(i) {
+    index = (i + ads.length) % ads.length;
+    update();
+    resetTimer();
+}
+function nextSlide() { goTo(index + 1); }
+function resetTimer() { clearInterval(timer); timer = setInterval(nextSlide, 5000); }
+
+document.querySelector(".ad-prev").onclick = () => goTo(index - 1);
+document.querySelector(".ad-next").onclick = nextSlide;
+document.querySelector(".ad-carousel").onmouseenter = () => clearInterval(timer);
+document.querySelector(".ad-carousel").onmouseleave = resetTimer;
+
+render();
+</script>
+{% endblock %}

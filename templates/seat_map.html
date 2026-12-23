@@ -1,0 +1,308 @@
+{% extends "base.html" %}
+
+{% block title %}Select Seat | Vande Barath{% endblock %}
+
+{% block content %}
+<a class="back-link" href="{{ url_for('search', from=from_code, to=to_code, date=journey_date) }}">← Change train</a>
+
+<section class="seat-page">
+    <div class="seat-header">
+        <div>
+            <span class="section-kicker">COACH SEAT MAP</span>
+            <h1>Choose your seat</h1>
+            <p>{{ train.train_name }} · {{ train.train_number }} · {{ from_code }} → {{ to_code }} · {{ journey_date }}</p>
+        </div>
+        <div class="class-selector">
+            <label for="travel-class">Travel class</label>
+            <select id="travel-class" onchange="loadSeats()">
+                <option value="CC" {% if travel_class == 'CC' %}selected{% endif %}>Chair Car (CC)</option>
+                <option value="EC" {% if travel_class == 'EC' %}selected{% endif %}>Executive Chair Car (EC)</option>
+            </select>
+            <label for="coach-select">Coach</label>
+            <select id="coach-select" disabled>
+                <option value="">Loading…</option>
+            </select>
+        </div>
+    </div>
+
+    <div class="seat-container">
+        <div class="coach-viz">
+            <div class="coach-front">FRONT</div>
+            <div class="coach-grid" id="coach-grid"></div>
+            <div class="coach-rear">REAR</div>
+            <div class="seat-legend">
+                <span class="legend-item"><span class="swatch available"></span> Available</span>
+                <span class="legend-item"><span class="swatch booked"></span> Booked</span>
+                <span class="legend-item"><span class="swatch held"></span> Held for payment</span>
+                <span class="legend-item"><span class="swatch waitlist"></span> Waitlist/RAC</span>
+                <span class="legend-item"><span class="swatch selected"></span> Your selection</span>
+            </div>
+        </div>
+        <div class="seat-summary">
+            <div id="seat-status">Loading seats...</div>
+            <div class="selected-info" id="selected-info" style="display:none;">
+                <span id="selected-count">0</span> seat(s) selected
+            </div>
+            <button class="primary-button" id="continue-btn" disabled>Enter passenger details →</button>
+            <section id="passenger-form-container" class="passenger-form-container" hidden>
+                <h2>Passenger details</h2>
+                <form id="booking-form">
+                    <label class="contact-email" for="contact-email">Email for your booking confirmation</label>
+                    <input id="contact-email" type="email" name="contact_email" maxlength="254"
+                           value="{{ contact_email }}" autocomplete="email" required>
+                    <div id="passenger-fields"></div>
+                    <p class="form-error" id="booking-error" role="alert"></p>
+                    <button class="primary-button" type="submit">Hold seats and continue to payment →</button>
+                </form>
+            </section>
+        </div>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const TRAIN_NUMBER = "{{ train.train_number }}";
+const FROM_CODE = "{{ from_code }}";
+const TO_CODE = "{{ to_code }}";
+const JOURNEY_DATE = "{{ journey_date }}";
+const INITIAL_CLASS = "{{ travel_class }}";
+const CLASS_LABELS = {
+    "1A": "First AC (1A)",
+    "2A": "AC 2 Tier (2A)",
+    "3A": "AC 3 Tier (3A)",
+    CC: "Chair Car (CC)",
+    EC: "Executive Chair Car (EC)",
+    SL: "Sleeper (SL)",
+    "2S": "Second Sitting (2S)"
+};
+
+let selectedSeats = new Map();
+const grid = document.getElementById("coach-grid");
+const statusEl = document.getElementById("seat-status");
+const continueBtn = document.getElementById("continue-btn");
+const selectedInfo = document.getElementById("selected-info");
+const selectedCountEl = document.getElementById("selected-count");
+const coachSelect = document.getElementById("coach-select");
+let allSeats = [];
+const passengerFormContainer = document.getElementById("passenger-form-container");
+const passengerFields = document.getElementById("passenger-fields");
+const bookingForm = document.getElementById("booking-form");
+const bookingError = document.getElementById("booking-error");
+
+async function loadSeats() {
+    const cls = document.getElementById("travel-class").value;
+    selectedSeats.clear();
+    updateUI();
+    statusEl.textContent = "Loading seats...";
+    try {
+        const params = new URLSearchParams({ class: cls, from: FROM_CODE, to: TO_CODE, date: JOURNEY_DATE });
+        const res = await fetch(`/api/seats/${encodeURIComponent(TRAIN_NUMBER)}?${params}`);
+        if (!res.ok) throw new Error("Unable to load seats.");
+        const data = await res.json();
+        const classSelect = document.getElementById("travel-class");
+        const availableClasses = data.classes || [];
+        if (availableClasses.length) {
+            const selectedClass = availableClasses.includes(cls)
+                ? cls
+                : (availableClasses.includes(INITIAL_CLASS) ? INITIAL_CLASS : availableClasses[0]);
+            if (selectedClass !== cls) {
+                classSelect.replaceChildren(...availableClasses.map(value => {
+                    const option = document.createElement("option");
+                    option.value = value;
+                    option.textContent = CLASS_LABELS[value] || value;
+                    return option;
+                }));
+                classSelect.value = selectedClass;
+                await loadSeats();
+                return;
+            }
+            if (classSelect.options.length !== availableClasses.length ||
+                availableClasses.some((value, i) => classSelect.options[i].value !== value)) {
+                classSelect.replaceChildren(...availableClasses.map(value => {
+                    const option = document.createElement("option");
+                    option.value = value;
+                    option.textContent = CLASS_LABELS[value] || value;
+                    return option;
+                }));
+                classSelect.value = selectedClass;
+            }
+        }
+        allSeats = data.seats || [];
+        const coaches = [...new Set(allSeats.map(seat => seat.coach_code))];
+        coachSelect.replaceChildren(...coaches.map(code => {
+            const option = document.createElement("option");
+            option.value = code;
+            option.textContent = `Coach ${code}`;
+            return option;
+        }));
+        coachSelect.disabled = coaches.length === 0;
+        if (coaches.length) {
+            coachSelect.value = coaches[0];
+            renderSelectedCoach();
+        } else {
+            renderSeats([]);
+        }
+    } catch (error) {
+        grid.innerHTML = "";
+        statusEl.textContent = error.message || "Unable to load seats.";
+    }
+}
+
+function renderSeats(seats) {
+    grid.innerHTML = "";
+    if (!seats || seats.length === 0) {
+        statusEl.textContent = "No seats available for this class.";
+        updateUI();
+        return;
+    }
+    const maxRow = Math.max(...seats.map(s => s.row_position || 1));
+    const maxCol = Math.max(...seats.map(s => s.column_position || 1));
+    const byPos = {};
+    seats.forEach(s => { byPos[`${s.row_position}|${s.column_position}`] = s; });
+    const cols = maxCol;
+    const aisleAfter = cols === 4 ? 2 : (cols === 5 || cols === 6 ? 3 : 0);
+    for (let r = 1; r <= maxRow; r++) {
+        const row = document.createElement("div");
+        row.className = "coach-row";
+        for (let c = 1; c <= cols; c++) {
+            if (c === aisleAfter + 1) {
+                row.append(Object.assign(document.createElement("div"), { className: "aisle" }));
+            }
+            const s = byPos[`${r}|${c}`];
+            if (!s) continue;
+            const btn = document.createElement("button");
+            btn.className = `seat ${String(s.seat_status).toLowerCase()}`;
+            if (selectedSeats.has(String(s.seat_id))) btn.classList.add("selected");
+            btn.textContent = s.seat_number;
+            btn.dataset.id = s.seat_id;
+            btn.disabled = s.seat_status !== "AVAILABLE";
+            btn.title = `${s.coach_code} ${s.seat_number} · ${s.seat_status}`;
+            if (s.seat_status === "AVAILABLE") {
+                btn.onclick = () => toggleSeat(btn, s);
+            }
+            row.append(btn);
+        }
+        grid.append(row);
+    }
+    const avail = seats.filter(s => s.seat_status === "AVAILABLE").length;
+    statusEl.textContent = `Coach ${seats[0].coach_code} · ${avail} available seat(s)`;
+    updateUI();
+}
+
+function renderSelectedCoach() {
+    const seats = allSeats.filter(seat => seat.coach_code === coachSelect.value);
+    renderSeats(seats);
+}
+
+function toggleSeat(btn, seat) {
+    if (selectedSeats.has(String(seat.seat_id))) {
+        selectedSeats.delete(String(seat.seat_id));
+        btn.classList.remove("selected");
+    } else if (selectedSeats.size >= 6) {
+        statusEl.textContent = "Maximum 6 seats per booking";
+        return;
+    } else {
+        selectedSeats.set(String(seat.seat_id), seat);
+        btn.classList.add("selected");
+    }
+    passengerFormContainer.hidden = true;
+    continueBtn.hidden = false;
+    bookingError.textContent = "";
+    updateUI();
+}
+
+coachSelect.addEventListener("change", renderSelectedCoach);
+
+function updateUI() {
+    selectedCountEl.textContent = selectedSeats.size;
+    selectedInfo.style.display = selectedSeats.size ? "block" : "none";
+    continueBtn.disabled = selectedSeats.size === 0;
+    if (!selectedSeats.size) {
+        passengerFormContainer.hidden = true;
+        continueBtn.hidden = false;
+    }
+}
+
+continueBtn.onclick = () => {
+    passengerFields.innerHTML = "";
+    selectedSeats.forEach((seat, index) => {
+        const fieldset = document.createElement("fieldset");
+        fieldset.className = "passenger-fields";
+        const legend = document.createElement("legend");
+        legend.textContent = `Passenger ${index + 1} · ${seat.coach_code} ${seat.seat_number}`;
+        fieldset.append(legend);
+
+        const name = document.createElement("input");
+        name.name = "full_name";
+        name.type = "text";
+        name.maxLength = 140;
+        name.required = true;
+        name.placeholder = "Full name";
+        name.setAttribute("aria-label", `Passenger ${index + 1} full name`);
+
+        const age = document.createElement("input");
+        age.name = "age";
+        age.type = "number";
+        age.min = "1";
+        age.max = "120";
+        age.required = true;
+        age.placeholder = "Age";
+        age.setAttribute("aria-label", `Passenger ${index + 1} age`);
+
+        const gender = document.createElement("select");
+        gender.name = "gender";
+        gender.setAttribute("aria-label", `Passenger ${index + 1} gender`);
+        [["U", "Prefer not to say"], ["F", "Female"], ["M", "Male"]].forEach(([value, label]) => {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            gender.append(option);
+        });
+
+        fieldset.append(name, age, gender);
+        passengerFields.append(fieldset);
+    });
+    bookingError.textContent = "";
+    passengerFormContainer.hidden = false;
+    continueBtn.hidden = true;
+};
+
+bookingForm.onsubmit = async event => {
+    event.preventDefault();
+    const seatIds = [...selectedSeats.keys()].map(Number);
+    const passengers = [...passengerFields.querySelectorAll("fieldset")].map(fieldset => ({
+        full_name: fieldset.querySelector('[name="full_name"]').value,
+        age: Number(fieldset.querySelector('[name="age"]').value),
+        gender: fieldset.querySelector('[name="gender"]').value,
+        berth_preference: ""
+    }));
+    try {
+        const res = await fetch("/api/book", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                train_number: TRAIN_NUMBER,
+                journey_date: JOURNEY_DATE,
+                boarding_code: FROM_CODE,
+                destination_code: TO_CODE,
+                travel_class: document.getElementById("travel-class").value,
+                contact_email: document.getElementById("contact-email").value,
+                seat_ids: seatIds,
+                passengers: passengers
+            })
+        });
+        const data = await res.json();
+        if (res.ok) {
+            window.location.href = `/payment/${data.pnr}`;
+        } else {
+            bookingError.textContent = data.error || "Booking failed";
+        }
+    } catch (error) {
+        bookingError.textContent = error.message || "Unable to submit booking.";
+    }
+};
+
+loadSeats();
+</script>
+{% endblock %}

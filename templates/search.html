@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block title %}Train Options | Vande Barath{% endblock %}
+
+{% block content %}
+<a class="back-link" href="{{ url_for('home') }}">← Back</a>
+
+<section class="results-heading">
+    <div>
+        <span class="section-kicker">SCHEDULED TRAIN OPTIONS</span>
+        <h1>{{ from_code }} → {{ to_code }}</h1>
+        <p>Journey date <strong>{{ journey_date }}</strong></p>
+    </div>
+    <div class="results-count"><b>{{ trains|length }}</b><span>matching services</span></div>
+</section>
+
+{% if not trains %}
+<section class="empty-state">
+    <span class="empty-illustration">↗</span>
+    <h2>No matching trains found</h2>
+    <p>Try a different station pair or date.</p>
+    <a class="primary-button" href="{{ url_for('home') }}">Change your search</a>
+</section>
+{% else %}
+<div class="results-layout">
+    <section class="train-list">
+        <div class="list-topline">
+            <h2>Choose a service</h2>
+        </div>
+        {% for train in trains %}
+        <article class="train-card">
+            <div class="train-card-head">
+                <span class="train-type">{{ train.train_type }}</span>
+                <span class="train-number">{{ train.train_number }}</span>
+            </div>
+            <h3>{{ train.train_name }}</h3>
+            <div class="schedule-line">
+                <div class="schedule-stop">
+                    <time>{{ train.departure_time }}</time>
+                    <b>{{ from_code }}</b>
+                </div>
+                <div class="schedule-middle">
+                    <span>{{ train.segment_distance }} km</span>
+                    <span>{{ train.journey_days }} day(s)</span>
+                </div>
+                <div class="schedule-stop destination-stop">
+                    <time>{{ train.arrival_time }}</time>
+                    <b>{{ to_code }}</b>
+                </div>
+            </div>
+            <div class="train-card-footer">
+                <a class="text-button route-link" href="{{ url_for('route', train_number=train.train_number, from=from_code, to=to_code, date=journey_date) }}">View full route →</a>
+                <a class="primary-button choose-seats" href="{{ url_for('seat_map', train_number=train.train_number, from=from_code, to=to_code, date=journey_date, class='CC') }}">
+                    Select seats →
+                </a>
+            </div>
+        </article>
+        {% endfor %}
+    </section>
+</div>
+{% endif %}
+{% endblock %}

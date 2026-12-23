@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block title %}Simulated payment | Vande Barath{% endblock %}
+
+{% block content %}
+<section class="payment-page">
+    {% if error %}
+    <p class="form-error" role="alert">{{ error }}</p>
+    {% endif %}
+    {% if booking %}
+    <a class="back-link" href="{{ url_for('pnr_status', pnr=booking.pnr) }}">← Review booking</a>
+    <div class="payment-card">
+        <span class="section-kicker">PAYMENT SIMULATION</span>
+        <h1>Complete your<br><em>booking preview.</em></h1>
+        <p class="payment-disclaimer">DEMO ONLY. Seats and fares are simulated; this reservation is not valid for travel. No payment credentials are requested or processed.</p>
+        <dl class="payment-summary">
+            <div><dt>PNR</dt><dd>{{ booking.pnr }}</dd></div>
+            <div><dt>TRAIN</dt><dd>{{ booking.train_name }} · {{ booking.train_number }}</dd></div>
+            <div><dt>JOURNEY</dt><dd>{{ booking.boarding_code }} → {{ booking.destination_code }}</dd></div>
+            <div><dt>SIMULATED AMOUNT</dt><dd>₹{{ booking.total_fare }}</dd></div>
+        </dl>
+        <form class="payment-form" method="post" action="{{ url_for('payment_page', pnr=booking.pnr) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <fieldset>
+                <legend>Choose a simulated method</legend>
+                <label><input type="radio" name="method" value="UPI" checked> UPI simulation</label>
+                <label><input type="radio" name="method" value="CARD"> Card simulation</label>
+                <label><input type="radio" name="method" value="NET_BANKING"> Net banking simulation</label>
+            </fieldset>
+            <div class="payment-actions">
+                <button class="primary-button" type="submit" name="success" value="true">Simulate success →</button>
+                <button class="secondary-button" type="submit" name="success" value="false">Simulate failure</button>
+            </div>
+        </form>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+
+{% block title %}Route - {{ train.train_name }} | Vande Barath{% endblock %}
+
+{% block content %}
+<a class="back-link" href="{{ url_for('search', from=from_code, to=to_code, date=journey_date) if from_code else url_for('home') }}">← Back</a>
+
+<section class="route-page">
+    <div class="route-header">
+        <div>
+            <span class="section-kicker">FULL SCHEDULED ROUTE</span>
+            <h1>{{ train.train_name }}</h1>
+            <p><b>{{ train.train_number }}</b> · {{ train.train_type }} · {{ train.origin_code }} → {{ train.destination_code }}</p>
+        </div>
+        <a class="primary-button" href="{{ url_for('seat_map', train_number=train.train_number, from=from_code or 'NDLS', to=to_code or 'BSB', date=journey_date or '', class='CC') }}">
+            Book seats →
+        </a>
+    </div>
+
+    <section class="route-map-card" aria-label="Geographic scheduled route map">
+        <div class="route-map-heading">
+            <div><span class="section-kicker">GEOGRAPHIC ROUTE VIEW</span><h2>Stations along the way</h2></div>
+            <span class="map-caption">Station coordinates · not live train tracking</span>
+        </div>
+        {% if route_points %}
+        <svg class="route-map-svg" viewBox="0 0 800 380" role="img" aria-label="Map showing the scheduled route for {{ train.train_name }}">
+            <polyline class="route-map-line" points="{% for point in route_points %}{{ point.x }},{{ point.y }} {% endfor %}"/>
+            {% if active_route_points|length > 1 %}
+            <polyline class="route-map-active" points="{% for point in active_route_points %}{{ point.x }},{{ point.y }} {% endfor %}"/>
+            {% endif %}
+            {% for point in route_points %}
+            <g class="route-map-stop {% if loop.first %}origin{% elif loop.last %}destination{% endif %}">
+                <circle cx="{{ point.x }}" cy="{{ point.y }}" r="7"/>
+                <text x="{{ point.x + (12 if point.x < 590 else -12) }}" y="{{ point.y - 10 }}"
+                      text-anchor="{{ 'start' if point.x < 590 else 'end' }}">{{ point.station_code }} · {{ point.station_name }}</text>
+            </g>
+            {% endfor %}
+        </svg>
+        {% else %}
+        <p class="route-map-empty">Station coordinates are not available for this route.</p>
+        {% endif %}
+        <p class="map-caption"><span class="route-map-key"></span> Scheduled path {% if active_route_points %}<span class="route-map-key active"></span> Selected journey segment{% endif %}</p>
+    </section>
+
+    <div class="route-timeline">
+        <ol class="timeline-list">
+            {% for stop in stops %}
+            <li class="timeline-stop {% if loop.first %}origin{% elif loop.last %}destination{% endif %}">
+                <div class="timeline-marker">
+                    <span class="seq">{{ stop.sequence_number }}</span>
+                </div>
+                <div class="timeline-content">
+                    <div class="timeline-main">
+                        <b>{{ stop.station_name }}</b>
+                        <span class="code">{{ stop.station_code }}</span>
+                        {% if stop.state_name %}<span class="state">{{ stop.state_name }}</span>{% endif %}
+                    </div>
+                    <div class="timeline-times">
+                        {% if stop.arrival_time %}<span>Arr {{ stop.arrival_time }}</span>{% else %}<span>Origin</span>{% endif %}
+                        ·
+                        {% if stop.departure_time %}<span>Dep {{ stop.departure_time }}</span>{% else %}<span>Terminus</span>{% endif %}
+                        <span>Day {{ stop.journey_day }}</span>
+                    </div>
+                    <div class="timeline-distance">{{ "%.0f"|format(stop.distance_from_origin_km) }} km from origin</div>
+                </div>
+            </li>
+            {% endfor %}
+        </ol>
+    </div>
+
+    <div class="route-summary">
+        <div class="summary-item"><span>Total stops</span><b>{{ stops|length }}</b></div>
+        <div class="summary-item"><span>Origin</span><b>{{ train.origin_code }}</b></div>
+        <div class="summary-item"><span>Destination</span><b>{{ train.destination_code }}</b></div>
+        <div class="summary-item"><span>Distance</span><b>{{ "%.0f"|format(train.overall_distance_km or 0) }} km</b></div>
+        <div class="summary-item"><span>Running days</span><b>{{ train.running_days }}</b></div>
+    </div>
+</section>
+{% endblock %}

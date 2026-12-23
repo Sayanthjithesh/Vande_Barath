@@ -1,0 +1,12 @@
+Route dataset schema reference and optional public data source:
+
+Indian-Railway-Data, https://github.com/prasenjit-27/Indian-Railway-Data
+Pinned repository commit: 1dc0ddbc6a06b09ef69d4825ff3127c1f29640fa
+License: MIT (see the repository's LICENSE file)
+
+No route or station dataset is bundled in this application. The repository's
+JSON files may be imported by an operator after checking the data's freshness,
+accuracy and suitability. Importing the data does not establish that it is an
+official Indian Railways feed. Verify schedules with an official source before
+relying on them for travel. The route map uses station coordinates and stop
+order; it does not claim to show track-level geometry or live train position.

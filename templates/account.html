@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+
+{% block title %}Passenger account | Vande Barath{% endblock %}
+
+{% block content %}
+<section class="account-page">
+    <div class="account-intro">
+        <span class="section-kicker">PASSENGER ACCOUNT</span>
+        <h1>Your journeys,<br><em>all together.</em></h1>
+        <p>Sign in to review account-linked bookings or create an account for your next journey.</p>
+        <p class="account-note">Passwords are stored as secure hashes. This is a demo reservation app.</p>
+    </div>
+    <div class="account-card">
+        <div class="account-tabs" role="tablist" aria-label="Account action">
+            <button type="button" class="account-tab active" role="tab" aria-selected="true" data-panel="login-panel">Sign in</button>
+            <button type="button" class="account-tab" role="tab" aria-selected="false" data-panel="register-panel">Create account</button>
+        </div>
+        {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+        <section id="login-panel" class="account-panel">
+            <h2>Welcome back</h2>
+            <form method="post" action="{{ url_for('account') }}" class="account-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="action" value="login">
+                <label for="login-email">Email address</label>
+                <input id="login-email" name="email" type="email" maxlength="254" autocomplete="email" required>
+                <label for="login-password">Password</label>
+                <input id="login-password" name="password" type="password" maxlength="128" autocomplete="current-password" required>
+                <button class="primary-button" type="submit">Sign in →</button>
+            </form>
+        </section>
+        <section id="register-panel" class="account-panel" hidden>
+            <h2>Create a passenger account</h2>
+            <form method="post" action="{{ url_for('account') }}" class="account-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="action" value="register">
+                <label for="register-name">Full name</label>
+                <input id="register-name" name="full_name" type="text" maxlength="140" autocomplete="name" required>
+                <label for="register-email">Email address</label>
+                <input id="register-email" name="email" type="email" maxlength="254" autocomplete="email" required>
+                <label for="register-phone">Phone (optional)</label>
+                <input id="register-phone" name="phone" type="tel" maxlength="24" autocomplete="tel">
+                <label for="register-password">Password <span>10 characters minimum</span></label>
+                <input id="register-password" name="password" type="password" minlength="10" maxlength="128" autocomplete="new-password" required>
+                <button class="primary-button" type="submit">Create account →</button>
+            </form>
+        </section>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.querySelectorAll(".account-tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+        document.querySelectorAll(".account-tab").forEach(item => {
+            item.classList.toggle("active", item === tab);
+            item.setAttribute("aria-selected", item === tab ? "true" : "false");
+        });
+        document.querySelectorAll(".account-panel").forEach(panel => {
+            panel.hidden = panel.id !== tab.dataset.panel;
+        });
+    });
+});
+{% if show_register %}
+document.querySelector('[data-panel="register-panel"]').click();
+{% endif %}
+</script>
+{% endblock %}

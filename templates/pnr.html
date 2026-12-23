@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+
+{% block title %}PNR Status | Vande Barath{% endblock %}
+
+{% block content %}
+{% with notices = get_flashed_messages(with_categories=true) %}
+{% for category, message in notices if category == 'booking_email' %}
+<div class="confirmation-overlay" id="confirmation-overlay" role="dialog" aria-modal="true" aria-labelledby="confirmation-title">
+    <div class="confirmation-card">
+        <span class="confirmation-check" aria-hidden="true">✓</span>
+        <span class="section-kicker">VANDE BARATH</span>
+        <h2 id="confirmation-title">Booking Confirmed</h2>
+        <p class="confirmation-brand">Vande Barath</p>
+        <p>{{ message }}</p>
+        {% if booking %}<p class="confirmation-pnr">PNR {{ booking.pnr }}</p>{% endif %}
+        <button class="primary-button" id="close-confirmation" type="button">View booking →</button>
+    </div>
+</div>
+{% endfor %}
+{% endwith %}
+
+<section class="pnr-page">
+    <div class="pnr-header">
+        <div>
+            <span class="section-kicker">BOOKING LOOKUP</span>
+            <h1>Check your PNR</h1>
+        </div>
+    </div>
+    <form class="pnr-lookup-form" method="get" action="{{ url_for('pnr_status') }}">
+        <label for="pnr-input">10-character PNR</label>
+        <div class="pnr-lookup-row">
+            <input id="pnr-input" name="pnr" type="text" minlength="10" maxlength="10" required
+                   autocomplete="off" autocapitalize="characters" spellcheck="false" value="{{ lookup_pnr }}">
+            <button class="primary-button" type="submit">Check status →</button>
+        </div>
+    </form>
+    {% if error %}
+    <p class="pnr-lookup-error" role="alert">{{ error }}</p>
+    {% endif %}
+</section>
+
+{% if booking %}
+<section class="pnr-page">
+    <div class="pnr-header">
+        <h1>{% if booking.booking_status == 'CONFIRMED' %}Booking Confirmed{% elif booking.booking_status == 'PENDING' %}Awaiting payment{% else %}Booking {{ booking.booking_status|title }}{% endif %}</h1>
+        <div class="pnr-badge">PNR: <b>{{ booking.pnr }}</b></div>
+    </div>
+    <div class="pnr-details">
+        <div class="fact"><span>Train</span><b>{{ train.train_name }} ({{ booking.train_number }})</b></div>
+        <div class="fact"><span>Journey</span><b>{{ booking.boarding_code }} → {{ booking.destination_code }}</b></div>
+        <div class="fact"><span>Date</span><b>{{ booking.journey_date }}</b></div>
+        <div class="fact"><span>Status</span><b class="status-confirmed">{{ booking.booking_status }}</b></div>
+        <div class="fact"><span>Amount</span><b>₹{{ booking.total_fare }}</b></div>
+    </div>
+    <p class="email-delivery-status">
+        Confirmation email:
+        {% if booking.email_status == 'SENT' %}sent{% elif booking.email_status == 'FAILED' %}could not be sent{% else %}not configured{% endif %}
+    </p>
+    <h3>Passengers</h3>
+    <div class="passenger-list">
+        {% for p in passengers %}
+        <div class="passenger-card">
+            <div><b>{{ p.full_name }}</b></div>
+            <div>Age {{ p.age }} · {{ p.gender }}</div>
+            <div>Seat: {{ p.coach_code or '—' }} {{ p.seat_number or 'Pending' }}</div>
+            <div>Status: <span class="status-confirmed">{{ p.reservation_status }}</span></div>
+        </div>
+        {% endfor %}
+    </div>
+    {% if booking.booking_status == 'PENDING' %}
+    <a class="primary-button" href="{{ url_for('payment_page', pnr=booking.pnr) }}">Continue to simulated payment →</a>
+    {% elif booking.booking_status == 'CONFIRMED' %}
+    <a class="primary-button" href="{{ url_for('ticket_pdf', pnr=booking.pnr) }}">Download demo ticket PDF →</a>
+    {% endif %}
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+const confirmationOverlay = document.getElementById("confirmation-overlay");
+if (confirmationOverlay) {
+    const closeConfirmation = () => confirmationOverlay.remove();
+    document.getElementById("close-confirmation").addEventListener("click", closeConfirmation);
+    confirmationOverlay.addEventListener("click", event => {
+        if (event.target === confirmationOverlay) closeConfirmation();
+    });
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape") closeConfirmation();
+    });
+    document.getElementById("close-confirmation").focus();
+}
+</script>
+{% endblock %}
