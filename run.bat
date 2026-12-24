@@ -23,8 +23,7 @@ python -c "
 import app as app_module
 import os
 os.makedirs(app_module.app.instance_path, exist_ok=True)
-app_module.init_db()
-app_module.seed_data()
+app_module.initialize_database()
 print('Database ready.')
 "
 if %errorlevel% neq 0 (

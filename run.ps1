@@ -3,7 +3,7 @@
 .SYNOPSIS
     Automated setup and run for the Vande Barath Train Reservation (Flask).
 .DESCRIPTION
-    Installs Python dependencies, initializes the SQLite database,
+    Installs Python dependencies, initializes the configured database,
     runs the test suite, and starts the Flask development server.
 #>
 
@@ -35,8 +35,7 @@ python -c "
 import os
 import app as app_module
 os.makedirs(app_module.app.instance_path, exist_ok=True)
-app_module.init_db()
-app_module.seed_data()
+app_module.initialize_database()
 print('Database ready.')
 "
 if ($LASTEXITCODE -ne 0) {

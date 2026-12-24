@@ -23,8 +23,8 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-Write-Host "`n[2/3] Initializing the SQLite database..." -ForegroundColor Yellow
-python -c "import os; import app as app_module; os.makedirs(app_module.app.instance_path, exist_ok=True); app_module.init_db(); app_module.seed_data(); print('Database ready.')"
+Write-Host "`n[2/3] Initializing the configured database..." -ForegroundColor Yellow
+python -c "import os; import app as app_module; os.makedirs(app_module.app.instance_path, exist_ok=True); app_module.initialize_database(); print('Database ready.')"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "ERROR: Failed to initialize the database." -ForegroundColor Red
     exit 1

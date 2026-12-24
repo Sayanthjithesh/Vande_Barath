@@ -14,11 +14,15 @@
     <div class="results-count"><b>{{ trains|length }}</b><span>matching services</span></div>
 </section>
 
+{% if date_error %}
+<p class="form-error" role="alert">{{ date_error }}</p>
+{% endif %}
+
 {% if not trains %}
 <section class="empty-state">
     <span class="empty-illustration">↗</span>
     <h2>No matching trains found</h2>
-    <p>Try a different station pair or date.</p>
+    <p>{% if date_error %}Choose a supported date to continue.{% else %}Try a different station pair or date.{% endif %}</p>
     <a class="primary-button" href="{{ url_for('home') }}">Change your search</a>
 </section>
 {% else %}

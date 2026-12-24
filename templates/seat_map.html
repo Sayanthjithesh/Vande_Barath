@@ -226,7 +226,7 @@ function updateUI() {
 
 continueBtn.onclick = () => {
     passengerFields.innerHTML = "";
-    selectedSeats.forEach((seat, index) => {
+    [...selectedSeats.values()].forEach((seat, index) => {
         const fieldset = document.createElement("fieldset");
         fieldset.className = "passenger-fields";
         const legend = document.createElement("legend");

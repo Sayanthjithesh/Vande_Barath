@@ -1,9 +1,12 @@
 import sys
 import os
 import re
+import pytest
+from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 import app as app_module
+import setup_supabase
 
 
 def test_home_loads(client):
@@ -20,6 +23,100 @@ def test_home_loads(client):
     assert b"TRAIN RESERVATIONS" in resp.data
     assert b"Search trains." in resp.data
     assert b"Make the journey" not in resp.data
+
+
+def test_vercel_requires_supabase_connection(monkeypatch, client):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("SUPABASE_DATABASE_URL", raising=False)
+
+    response = client.get("/")
+
+    assert response.status_code == 503
+    assert b"Booking service is not configured" in response.data
+
+
+def test_postgres_sql_adapter_translates_sqlite_compatibility_syntax():
+    sql = app_module.adapt_postgres_sql(
+        "SELECT * FROM ads WHERE start_date <= date('now') "
+        "AND instr(running_days, ?) > 0 AND email = ? COLLATE NOCASE"
+    )
+
+    assert "start_date <= CURRENT_DATE" in sql
+    assert "POSITION(%s IN running_days) > 0" in sql
+    assert "LOWER(email) = LOWER(%s)" in sql
+    assert sql.count("%s") == 2
+    assert app_module.adapt_postgres_sql(
+        "INSERT OR IGNORE INTO fare_rules (train_type) VALUES (?)"
+    ) == "INSERT INTO fare_rules (train_type) VALUES (%s) ON CONFLICT DO NOTHING"
+
+
+def test_postgres_connection_uses_supabase_url_and_hybrid_rows(monkeypatch, app):
+    database_url = "postgresql://test:test@pooler.example.test:6543/postgres"
+    calls = []
+
+    class FakeCursor:
+        description = [SimpleNamespace(name="value")]
+
+        def execute(self, query, args=()):
+            calls.append((query, args))
+            self.value = args[0]
+
+        def fetchone(self):
+            return (self.value,)
+
+        def close(self):
+            pass
+
+    class FakeConnection:
+        def cursor(self):
+            return FakeCursor()
+
+        def close(self):
+            pass
+
+    def connect(url, **kwargs):
+        calls.append((url, kwargs))
+        return FakeConnection()
+
+    monkeypatch.setenv("SUPABASE_DATABASE_URL", database_url)
+    monkeypatch.setattr(app_module.psycopg, "connect", connect)
+
+    with app.app_context():
+        row = app_module.get_db().execute("SELECT ? AS value", (42,)).fetchone()
+
+    assert calls[0] == (
+        database_url,
+        {"prepare_threshold": None, "connect_timeout": 10},
+    )
+    assert calls[1] == ("SELECT %s AS value", (42,))
+    assert row["value"] == 42
+    assert row[0] == 42
+    assert dict(row) == {"value": 42}
+
+
+def test_supabase_setup_refuses_to_seed_existing_data():
+    class ExistingBookingsCursor:
+        result = None
+
+        def execute(self, query, args=()):
+            if "to_regclass" in query:
+                self.result = ("public.stations",) if args[0] == "public.stations" else (None,)
+            else:
+                self.result = (True,)
+
+        def fetchone(self):
+            return self.result
+
+    with pytest.raises(RuntimeError, match="Refusing to seed a non-empty Supabase"):
+        setup_supabase._ensure_empty_database(ExistingBookingsCursor())
+
+
+def test_supabase_setup_builds_the_demo_schedule():
+    seed_rows = setup_supabase._local_seed_rows()
+
+    assert len(seed_rows["stations"]) == 18
+    assert len(seed_rows["trains"]) == 17
+    assert len(seed_rows["seats"]) == 5732
 
 
 def test_home_has_clear_station_choices(client):
@@ -44,6 +141,70 @@ def test_search_returns_new_sample_service_times(client):
     assert b"VB4001" in response.data
     assert b"14:30" in response.data
     assert b"20:10" in response.data
+
+
+def test_daily_demo_routes_cover_every_station_pair_on_every_weekday(app):
+    with app.app_context():
+        stations = app_module.query_db("SELECT station_code FROM stations")
+        station_codes = [station["station_code"] for station in stations]
+        weekdays = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+        for weekday in weekdays:
+            uncovered = app_module.query_db(
+                """SELECT COUNT(*)
+                   FROM stations origin CROSS JOIN stations destination
+                   WHERE origin.station_code <> destination.station_code
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM trains t
+                         JOIN train_routes boarding
+                           ON boarding.train_number = t.train_number
+                         JOIN train_routes destination_route
+                           ON destination_route.train_number = t.train_number
+                          AND destination_route.sequence_number > boarding.sequence_number
+                         WHERE t.train_number IN ('DEMO9001', 'DEMO9002')
+                           AND instr(t.running_days, ?) > 0
+                           AND boarding.station_code = origin.station_code
+                           AND destination_route.station_code = destination.station_code
+                     )""",
+                (weekday,),
+            )[0][0]
+            assert uncovered == 0
+
+        assert len(station_codes) == 18
+
+
+def test_demo_routes_are_searchable_through_december_2027(client):
+    for day in range(25, 32):
+        response = client.get(
+            f"/search?from=NDLS&to=JTJ&date=2027-12-{day:02d}"
+        )
+        assert response.status_code == 200
+        assert b"DEMO9001" in response.data or b"DEMO9002" in response.data
+
+
+def test_search_rejects_dates_outside_supported_window(client):
+    response = client.get("/search?from=NDLS&to=BSB&date=2028-01-01")
+    assert response.status_code == 200
+    assert b"through 2027-12-31" in response.data
+    assert b"DEMO9001" not in response.data
+
+
+def test_booking_rejects_dates_after_supported_window(client):
+    response = client.post(
+        "/api/book",
+        json={
+            "train_number": "DEMO9001",
+            "journey_date": "2028-01-01",
+            "boarding_code": "NDLS",
+            "destination_code": "JTJ",
+            "travel_class": "SL",
+            "contact_email": "passenger@example.com",
+            "seat_ids": [1],
+            "passengers": [{"full_name": "Test Passenger", "age": 30}],
+        },
+    )
+    assert response.status_code == 400
+    assert "through 2027-12-31" in response.get_json()["error"]
 
 
 def test_search_accepts_station_names(client):
@@ -370,7 +531,8 @@ def test_expired_payment_hold_cancels_booking(client):
     assert next(seat for seat in seats if seat["seat_id"] == seat_id)["seat_status"] == "AVAILABLE"
 
 
-def test_account_registration_links_bookings_and_requires_csrf(client):
+def test_account_registration_links_bookings_and_requires_csrf(anonymous_client):
+    client = anonymous_client
     page = client.get("/account")
     token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
     registration = client.post(
@@ -428,8 +590,8 @@ def test_account_registration_links_bookings_and_requires_csrf(client):
     assert logout.status_code == 302
     assert client.get("/dashboard").headers["Location"].endswith("/account")
     guest_bookings = client.get("/bookings")
-    assert guest_bookings.status_code == 200
-    assert b"Find your booking" in guest_bookings.data
+    assert guest_bookings.status_code == 302
+    assert guest_bookings.headers["Location"].endswith("/account")
 
     account_page = client.get("/account")
     login_token = re.search(rb'name="csrf_token" value="([^"]+)"', account_page.data).group(1).decode()
@@ -455,6 +617,7 @@ def test_account_registration_links_bookings_and_requires_csrf(client):
     )
     assert login.status_code == 302
     assert login.headers["Location"].endswith("/dashboard")
+    assert booking["pnr"].encode() in client.get("/dashboard").data
 
     dashboard = client.get("/dashboard")
     logout_token = re.search(rb'name="csrf_token" value="([^"]+)"', dashboard.data).group(1).decode()
@@ -473,6 +636,61 @@ def test_account_registration_links_bookings_and_requires_csrf(client):
         },
     )
     assert duplicate.status_code == 409
+
+
+def test_existing_booking_can_be_linked_to_account_by_pnr_and_email(client):
+    with client.application.app_context():
+        app_module.get_db().execute(
+            """INSERT INTO bookings
+               (pnr, train_number, journey_date, boarding_code, destination_code,
+                booking_status, total_fare, contact_email)
+               VALUES (?, ?, ?, ?, ?, 'CONFIRMED', ?, ?)""",
+            (
+                "PNRTEST234",
+                "VB2001",
+                "2026-12-25",
+                "NDLS",
+                "BSB",
+                500,
+                "test-passenger@example.com",
+            ),
+        )
+        app_module.get_db().execute(
+            """INSERT INTO bookings
+               (pnr, train_number, journey_date, boarding_code, destination_code,
+                booking_status, total_fare, contact_email)
+               VALUES (?, ?, ?, ?, ?, 'CONFIRMED', ?, ?)""",
+            (
+                "PNRTEST235",
+                "VB2001",
+                "2026-12-25",
+                "NDLS",
+                "BSB",
+                500,
+                "someone-else@example.com",
+            ),
+        )
+        app_module.get_db().commit()
+
+    dashboard = client.get("/dashboard")
+    token = re.search(rb'name="csrf_token" value="([^"]+)"', dashboard.data).group(1).decode()
+    mismatch = client.post(
+        "/bookings/claim",
+        data={"csrf_token": token, "pnr": "PNRTEST235"},
+    )
+    assert mismatch.status_code == 302
+    assert b"PNRTEST235" not in client.get("/dashboard").data
+
+    dashboard = client.get("/dashboard")
+    token = re.search(rb'name="csrf_token" value="([^"]+)"', dashboard.data).group(1).decode()
+    linked = client.post(
+        "/bookings/claim",
+        data={"csrf_token": token, "pnr": "PNRTEST234"},
+    )
+    assert linked.status_code == 302
+    response = client.get("/dashboard")
+    assert b"PNRTEST234" in response.data
+    assert b"Your booking was added to this account." in response.data
 
 
 def test_booking_uses_train_fare_and_journey_distance(client):
@@ -538,17 +756,24 @@ def test_route_page(client):
     assert b"route-map-active" in resp.data
 
 
-def test_pnr_lookup_and_dashboard_guest_redirect(client):
-    assert client.get("/pnr").status_code == 200
-    lookup = client.get("/pnr?pnr=ZZZZZZZZZZ")
-    assert lookup.status_code == 200
-    assert b"Booking not found for PNR ZZZZZZZZZZ" in lookup.data
-    response = client.get("/dashboard")
+def test_pnr_lookup_and_dashboard_require_account(anonymous_client):
+    assert anonymous_client.get("/pnr").status_code == 302
+    assert anonymous_client.get("/pnr").headers["Location"].endswith("/account")
+    response = anonymous_client.get("/dashboard")
     assert response.status_code == 302
     assert response.headers["Location"].endswith("/account")
-    bookings = client.get("/bookings")
-    assert bookings.status_code == 200
-    assert b"10-character PNR" in bookings.data
+    assert anonymous_client.get("/bookings").headers["Location"].endswith("/account")
+
+
+def test_account_required_before_app_entry(anonymous_client):
+    account_page = anonymous_client.get("/account")
+    assert account_page.status_code == 200
+    assert b'aria-selected="true" data-panel="register-panel"' in account_page.data
+    assert b"Create a passenger account" in account_page.data
+    for path in ("/", "/search", "/dashboard", "/api/seats/VB2001"):
+        response = anonymous_client.get(path)
+        assert response.status_code == 302
+        assert response.headers["Location"].endswith("/account")
 
 
 def test_seed_data_created(app):

@@ -4,16 +4,18 @@ import logging
 import math
 import os
 import re
-import sqlite3
 import secrets
 import string
 import smtplib
 import ssl
+import sqlite3
+import threading
 import uuid
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify, g, send_file, flash
 from werkzeug.security import check_password_hash, generate_password_hash
+import psycopg
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
@@ -21,6 +23,163 @@ app.config["DATABASE"] = os.path.join(app.instance_path, "reservation.db")
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 logger = logging.getLogger(__name__)
+_initialized_databases = set()
+_verified_schedule_databases = set()
+_database_initialization_lock = threading.Lock()
+
+
+class DatabaseConfigurationError(RuntimeError):
+    pass
+
+
+class HybridRow(dict):
+    def __init__(self, names, values):
+        super().__init__(zip(names, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+    def __iter__(self):
+        return iter(self._values)
+
+
+class PostgresCursor:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def execute(self, query, args=()):
+        sql = adapt_postgres_sql(query)
+        if sql.strip().upper() != "BEGIN":
+            self._cursor.execute(sql, args)
+        return self
+
+    def executemany(self, query, args):
+        self._cursor.executemany(adapt_postgres_sql(query), args)
+        return self
+
+    def fetchone(self):
+        row = self._cursor.fetchone()
+        return postgres_row(self._cursor, row) if row is not None else None
+
+    def fetchall(self):
+        return [postgres_row(self._cursor, row) for row in self._cursor.fetchall()]
+
+    def close(self):
+        self._cursor.close()
+
+    @property
+    def rowcount(self):
+        return self._cursor.rowcount
+
+
+class PostgresConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def cursor(self):
+        return PostgresCursor(self._connection.cursor())
+
+    def execute(self, query, args=()):
+        return self.cursor().execute(query, args)
+
+    def executemany(self, query, args):
+        return self.cursor().executemany(query, args)
+
+    def executescript(self, script):
+        cursor = self.cursor()
+        for statement in script.split(";"):
+            if statement.strip():
+                cursor.execute(statement)
+        return cursor
+
+    def commit(self):
+        self._connection.commit()
+
+    def rollback(self):
+        self._connection.rollback()
+
+    def close(self):
+        self._connection.close()
+
+
+def postgres_row(cursor, values):
+    names = [column.name for column in cursor.description]
+    return HybridRow(names, values)
+
+
+def adapt_postgres_sql(query):
+    sql = query
+    ignore_conflicts = bool(re.match(r"\s*INSERT\s+OR\s+IGNORE\s+INTO\b", sql, re.IGNORECASE))
+    sql = re.sub(
+        r"\bINSERT\s+OR\s+IGNORE\s+INTO\b",
+        "INSERT INTO",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(r"\bBEGIN\s+IMMEDIATE\b", "BEGIN", sql, flags=re.IGNORECASE)
+    sql = re.sub(
+        r"\binstr\(([^,]+),\s*\?\s*\)\s*>\s*0",
+        r"POSITION(? IN \1) > 0",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bdatetime\('now'\s*,\s*'\+15 minutes'\)",
+        "(CURRENT_TIMESTAMP + INTERVAL '15 minutes')",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bdate\('now'\s*,\s*'\+1 year'\)",
+        "(CURRENT_DATE + INTERVAL '1 year')::date",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(r"\bdate\('now'\)", "CURRENT_DATE", sql, flags=re.IGNORECASE)
+    sql = re.sub(
+        r"([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\?\s+COLLATE\s+NOCASE",
+        r"LOWER(\1) = LOWER(?)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+
+    converted = []
+    quote = None
+    index = 0
+    while index < len(sql):
+        char = sql[index]
+        if quote:
+            converted.append(char)
+            if char == quote:
+                if index + 1 < len(sql) and sql[index + 1] == quote:
+                    converted.append(sql[index + 1])
+                    index += 1
+                else:
+                    quote = None
+        elif char in {"'", '"'}:
+            quote = char
+            converted.append(char)
+        elif char == "?":
+            converted.append("%s")
+        else:
+            converted.append(char)
+        index += 1
+    sql = "".join(converted)
+    if ignore_conflicts:
+        sql = sql.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+    return sql
+
+
+def supabase_database_url():
+    return os.environ.get("SUPABASE_DATABASE_URL", "").strip()
+
+
+def is_postgres_database():
+    return bool(supabase_database_url())
+
 
 COACH_PLANS = [
     {"train_type": "VANDE_BHARAT", "travel_class": "EC", "coach_code": "C1", "seat_count": 56, "layout": "2-2"},
@@ -63,12 +222,29 @@ ADS = [
     {"title": "Book Your Vande Bharat Seat", "subtitle": "Choose your preferred seat with live availability on the 3D coach map.", "image_url": "https://images.unsplash.com/photo-1534502848603-724577978e6e?q=80&w=1600&auto=format&fit=crop", "click_url": "/search?from=NDLS&to=BSB"},
 ]
 
+MAX_JOURNEY_DATE = date(2027, 12, 31)
+RUNNING_EVERY_DAY = "MON,TUE,WED,THU,FRI,SAT,SUN"
+
 
 def get_db():
     db = getattr(g, "_database", None)
     if db is None:
-        db = g._database = sqlite3.connect(app.config["DATABASE"])
-        db.row_factory = sqlite3.Row
+        database_url = supabase_database_url()
+        if database_url:
+            connection = psycopg.connect(
+                database_url,
+                prepare_threshold=None,
+                connect_timeout=10,
+            )
+            db = PostgresConnection(connection)
+        elif os.environ.get("VERCEL"):
+            raise DatabaseConfigurationError(
+                "Configure SUPABASE_DATABASE_URL for Vercel."
+            )
+        else:
+            db = sqlite3.connect(app.config["DATABASE"])
+            db.row_factory = sqlite3.Row
+        g._database = db
     return db
 
 
@@ -82,10 +258,14 @@ def close_connection(exception):
 def init_db():
     with app.app_context():
         db = get_db()
-        schema = os.path.join(os.path.dirname(__file__), "schema.sql")
+        schema_name = "schema_postgres.sql" if supabase_database_url() else "schema.sql"
+        schema = os.path.join(os.path.dirname(__file__), schema_name)
         if os.path.exists(schema):
             with open(schema, "r", encoding="utf-8") as f:
                 db.executescript(f.read())
+        if supabase_database_url():
+            db.commit()
+            return
         columns = {row["name"] for row in db.execute("PRAGMA table_info(seat_inventory)")}
         if "booking_id" not in columns:
             db.execute("ALTER TABLE seat_inventory ADD COLUMN booking_id INTEGER")
@@ -147,6 +327,78 @@ def seed_data():
             ("VB7001", "Vande Bharat Express", "VANDE_BHARAT", "MAS", "BANG", 362, "MON,TUE,WED,THU,FRI,SAT,SUN"),
             ("VB7002", "Vande Bharat Express", "VANDE_BHARAT", "BANG", "MAS", 362, "MON,TUE,WED,THU,FRI,SAT,SUN"),
         ]
+        station_codes = [station[0] for station in stations]
+        station_coordinates = {
+            station[0]: (station[3], station[4])
+            for station in stations
+        }
+        connector_plans = (
+            ("DEMO9001", "Daily All-Stations Demo Connector 1", station_codes),
+            ("DEMO9002", "Daily All-Stations Demo Connector 2", list(reversed(station_codes))),
+        )
+        connector_routes = {}
+        connector_trains = []
+        for connector_index, (train_number, train_name, route_codes) in enumerate(connector_plans):
+            cumulative_distance = 0.0
+            start_minute = (6 + connector_index * 12) * 60
+            stops = []
+            previous_code = None
+            previous_departure_minute = start_minute
+            for index, code in enumerate(route_codes):
+                if previous_code is not None:
+                    lat1, lon1 = station_coordinates[previous_code]
+                    lat2, lon2 = station_coordinates[code]
+                    lat1, lat2 = math.radians(lat1), math.radians(lat2)
+                    delta_lat = lat2 - lat1
+                    delta_lon = math.radians(lon2 - lon1)
+                    haversine = (
+                        math.sin(delta_lat / 2) ** 2
+                        + math.cos(lat1) * math.cos(lat2)
+                        * math.sin(delta_lon / 2) ** 2
+                    )
+                    cumulative_distance += 6371 * 2 * math.asin(
+                        min(1, math.sqrt(haversine))
+                    )
+                    travel_minutes = max(30, round(
+                        (cumulative_distance - previous_distance) / 80 * 60
+                    ))
+                    arrival_minute = previous_departure_minute + travel_minutes
+                else:
+                    arrival_minute = start_minute
+                previous_distance = cumulative_distance
+                arrival_time = (
+                    f"{(arrival_minute % (24 * 60)) // 60:02d}:"
+                    f"{arrival_minute % 60:02d}"
+                    if index else None
+                )
+                departure_minute = (
+                    arrival_minute + 10 if index else start_minute
+                )
+                departure_time = (
+                    f"{(departure_minute % (24 * 60)) // 60:02d}:"
+                    f"{departure_minute % 60:02d}"
+                    if index < len(route_codes) - 1 else None
+                )
+                stops.append((
+                    code,
+                    arrival_time,
+                    departure_time,
+                    arrival_minute // (24 * 60) + 1,
+                    round(cumulative_distance, 2),
+                ))
+                previous_departure_minute = departure_minute
+                previous_code = code
+            connector_trains.append((
+                train_number,
+                train_name,
+                "EXPRESS",
+                route_codes[0],
+                route_codes[-1],
+                round(cumulative_distance, 2),
+                RUNNING_EVERY_DAY,
+            ))
+            connector_routes[train_number] = stops
+        trains.extend(connector_trains)
         cur.executemany(
             "INSERT OR IGNORE INTO trains (train_number, train_name, train_type, origin_code, destination_code, overall_distance_km, running_days) VALUES (?,?,?,?,?,?,?)",
             trains,
@@ -169,6 +421,7 @@ def seed_data():
             "VB7001": [("MAS", None, "06:15", 1, 0), ("KPD", "08:10", "08:15", 1, 130), ("JTJ", "09:25", "09:30", 1, 214), ("BANG", "11:20", None, 1, 362)],
             "VB7002": [("BANG", None, "15:30", 1, 0), ("JTJ", "17:20", "17:25", 1, 148), ("KPD", "18:35", "18:40", 1, 232), ("MAS", "20:30", None, 1, 362)],
         }
+        route_data.update(connector_routes)
         for tn, stops in route_data.items():
             for sequence_number, (code, arr, dep, day, dist) in enumerate(stops, start=1):
                 existing_route = cur.execute(
@@ -241,6 +494,57 @@ def seed_coaches_and_seats(db):
     db.commit()
 
 
+def initialize_database():
+    database_url = supabase_database_url()
+    if os.environ.get("VERCEL") and not database_url:
+        raise DatabaseConfigurationError(
+            "Configure SUPABASE_DATABASE_URL for Vercel."
+        )
+    database_key = database_url or os.path.abspath(app.config["DATABASE"])
+    if database_key in _initialized_databases:
+        return
+    with _database_initialization_lock:
+        if database_key in _initialized_databases:
+            return
+        if database_url:
+            _initialized_databases.add(database_key)
+            return
+        init_db()
+        seed_data()
+        _initialized_databases.add(database_key)
+
+
+@app.before_request
+def ensure_database_initialized():
+    if os.environ.get("VERCEL") or supabase_database_url():
+        initialize_database()
+        database_key = (
+            supabase_database_url()
+            or os.path.abspath(app.config["DATABASE"])
+        )
+        if database_key not in _verified_schedule_databases:
+            if not query_db("SELECT 1 FROM stations LIMIT 1", one=True):
+                raise DatabaseConfigurationError(
+                    "The Supabase database has no schedule data. Run setup_supabase.py before using the app."
+                )
+            _verified_schedule_databases.add(database_key)
+
+
+@app.before_request
+def require_passenger_account():
+    if request.endpoint in {"account", "static"} or session.get("user_id"):
+        return None
+    return redirect(url_for("account"))
+
+
+@app.errorhandler(DatabaseConfigurationError)
+def handle_database_configuration_error(error):
+    logger.error("Database configuration error: %s", error)
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Booking service is not configured. Please try again later."}), 503
+    return "Booking service is not configured. Please try again later.", 503
+
+
 def berth_for(travel_class, col, columns_per_row, row):
     upper = (travel_class or "DEMO").upper()
     if upper in ("SL", "3A", "2A", "1A"):
@@ -279,7 +583,13 @@ def home():
     ads_rows = query_db("SELECT * FROM ads WHERE is_active = 1 AND (start_date IS NULL OR start_date <= date('now')) AND (end_date IS NULL OR end_date >= date('now')) ORDER BY display_order ASC, id ASC")
     ads = [dict(r) for r in ads_rows]
     stations = [dict(r) for r in query_db("SELECT station_code, station_name, state_name FROM stations ORDER BY station_name")]
-    return render_template("home.html", ads=ads, stations=stations)
+    return render_template(
+        "home.html",
+        ads=ads,
+        stations=stations,
+        today=date.today().isoformat(),
+        latest_journey_date=MAX_JOURNEY_DATE.isoformat(),
+    )
 
 
 def resolve_station_code(value):
@@ -301,13 +611,24 @@ def search():
         return redirect(url_for("search", **params))
     from_code = resolve_station_code(request.args.get("from"))
     to_code = resolve_station_code(request.args.get("to"))
-    journey_date = request.args.get("date") or date.today().isoformat()
+    today = date.today()
+    journey_date = request.args.get("date") or today.isoformat()
     trains = []
     try:
-        running_day = datetime.strptime(journey_date, "%Y-%m-%d").strftime("%a").upper()
+        parsed_journey_date = date.fromisoformat(journey_date)
+        running_day = parsed_journey_date.strftime("%a").upper()
     except ValueError:
+        parsed_journey_date = None
         running_day = None
-    if from_code and to_code and from_code != to_code and running_day:
+    date_error = None
+    if parsed_journey_date and not today <= parsed_journey_date <= MAX_JOURNEY_DATE:
+        date_error = (
+            f"Choose a journey date from today through {MAX_JOURNEY_DATE.isoformat()}."
+        )
+    if (
+        from_code and to_code and from_code != to_code and running_day
+        and not date_error
+    ):
         trains = query_db(
             """SELECT t.train_number, t.train_name, t.train_type,
                    br.departure_time, dr.arrival_time,
@@ -320,7 +641,14 @@ def search():
             ORDER BY br.departure_time""",
             (from_code, to_code, running_day),
         )
-    return render_template("search.html", trains=[dict(t) for t in trains], from_code=from_code, to_code=to_code, journey_date=journey_date)
+    return render_template(
+        "search.html",
+        trains=[dict(t) for t in trains],
+        from_code=from_code,
+        to_code=to_code,
+        journey_date=journey_date,
+        date_error=date_error,
+    )
 
 
 @app.route("/api/seats/<train_number>")
@@ -459,6 +787,14 @@ def api_book():
         seat_ids = [int(seat_id) for seat_id in seat_ids]
     except (TypeError, ValueError):
         return jsonify({"error": "Enter a valid journey date and seat selection"}), 400
+    parsed_journey_date = date.fromisoformat(journey_date)
+    if not date.today() <= parsed_journey_date <= MAX_JOURNEY_DATE:
+        return jsonify({
+            "error": (
+                "Choose a journey date from today through "
+                f"{MAX_JOURNEY_DATE.isoformat()}."
+            )
+        }), 400
     if len(seat_ids) != len(passengers) or len(seat_ids) > 6:
         return jsonify({"error": "Choose one seat per passenger, up to six passengers"}), 400
     if any(seat_id <= 0 for seat_id in seat_ids) or len(set(seat_ids)) != len(seat_ids):
@@ -510,6 +846,13 @@ def api_book():
         if len(valid_seats) != len(seat_ids):
             db.rollback()
             return jsonify({"error": "Selected seats do not match this train and class"}), 400
+        if is_postgres_database():
+            cur.execute(
+                f"SELECT seat_id FROM seats WHERE seat_id IN ({placeholders}) "
+                "ORDER BY seat_id FOR UPDATE",
+                tuple(seat_ids),
+            )
+            cur.fetchall()
         for sid in seat_ids:
             row = query_db(
                 """SELECT i.id FROM seat_inventory i
@@ -537,10 +880,10 @@ def api_book():
             """INSERT INTO bookings
                (pnr, train_number, journey_date, boarding_code, destination_code,
                 booking_status, total_fare, contact_email, email_status)
-               VALUES (?,?,?,?,?,'PENDING',?,?,'NOT_CONFIGURED')""",
+               VALUES (?,?,?,?,?,'PENDING',?,?,'NOT_CONFIGURED') RETURNING id""",
             (pnr, train_number, journey_date, boarding_code, destination_code, total, contact_email),
         )
-        booking_id = cur.lastrowid
+        booking_id = cur.fetchone()["id"]
         user_id = session.get("user_id")
         if user_id:
             cur.execute(
@@ -629,7 +972,8 @@ def _process_payment(pnr, method, success):
     try:
         cur.execute("BEGIN IMMEDIATE")
         booking = query_db(
-            "SELECT id, total_fare, booking_status FROM bookings WHERE pnr = ?",
+            "SELECT id, total_fare, booking_status FROM bookings WHERE pnr = ?"
+            + (" FOR UPDATE" if is_postgres_database() else ""),
             (normalized_pnr,),
             one=True,
         )
@@ -892,14 +1236,14 @@ def account():
         if session.get("user_id"):
             return redirect(url_for("dashboard"))
         _ensure_csrf_token()
-        return render_template("account.html")
+        return render_template("account.html", show_register=True)
 
     if not _valid_csrf_token():
         return render_template("account.html", error="Refresh the page and try again."), 400
     action = request.form.get("action")
     if action == "logout":
         session.clear()
-        return redirect(url_for("home"))
+        return redirect(url_for("account"))
 
     if action == "register":
         name = request.form.get("full_name", "").strip()
@@ -912,12 +1256,15 @@ def account():
             return render_template("account.html", error="Enter a valid name, email and phone. Passwords must be at least 10 characters.", show_register=True), 400
         try:
             cursor = get_db().execute(
-                "INSERT INTO accounts (full_name, email, phone, password_hash) VALUES (?,?,?,?)",
+                "INSERT INTO accounts (full_name, email, phone, password_hash) "
+                "VALUES (?,?,?,?) RETURNING id",
                 (name, email, phone or None, generate_password_hash(password)),
             )
+            account_id = cursor.fetchone()["id"]
+            cursor.close()
             get_db().commit()
-            user = query_db("SELECT id, full_name, email FROM accounts WHERE id = ?", (cursor.lastrowid,), one=True)
-        except sqlite3.IntegrityError:
+            user = query_db("SELECT id, full_name, email FROM accounts WHERE id = ?", (account_id,), one=True)
+        except (sqlite3.IntegrityError, psycopg.IntegrityError):
             return render_template("account.html", error="An account with that email already exists.", show_register=True), 409
     elif action == "login":
         email = request.form.get("email", "").strip().lower()
@@ -969,6 +1316,52 @@ def bookings():
     if not session.get("user_id"):
         return render_template("dashboard.html", bookings=None)
     return dashboard()
+
+
+@app.route("/bookings/claim", methods=["POST"])
+def claim_booking():
+    if not _valid_csrf_token():
+        return "Refresh the page and try again.", 400
+    pnr = request.form.get("pnr", "").strip().upper()
+    if not re.fullmatch(r"[A-HJ-NP-Z2-9]{10}", pnr):
+        flash("Enter the 10-character PNR from your booking.", "error")
+        return redirect(url_for("dashboard"))
+    booking = query_db(
+        """SELECT id FROM bookings
+           WHERE pnr = ?
+             AND LOWER(COALESCE(contact_email, '')) = LOWER(?)""",
+        (pnr, session["user_email"]),
+        one=True,
+    )
+    if not booking:
+        flash(
+            "We couldn't match that PNR to a booking made with your account email.",
+            "error",
+        )
+        return redirect(url_for("dashboard"))
+    existing_owner = query_db(
+        "SELECT account_id FROM account_bookings WHERE booking_id = ?",
+        (booking["id"],),
+        one=True,
+    )
+    if existing_owner:
+        if existing_owner["account_id"] == session["user_id"]:
+            flash("That booking is already in your account.", "success")
+        else:
+            flash("That booking is already linked to an account.", "error")
+        return redirect(url_for("dashboard"))
+    try:
+        get_db().execute(
+            "INSERT INTO account_bookings (account_id, booking_id) VALUES (?,?)",
+            (session["user_id"], booking["id"]),
+        )
+        get_db().commit()
+    except (sqlite3.IntegrityError, psycopg.IntegrityError):
+        get_db().rollback()
+        flash("That booking is already linked to an account.", "error")
+        return redirect(url_for("dashboard"))
+    flash("Your booking was added to this account.", "success")
+    return redirect(url_for("dashboard"))
 
 
 def _ticket_pdf(booking, passengers):
@@ -1210,8 +1603,7 @@ def ticket_pdf(pnr):
 
 if __name__ == "__main__":
     os.makedirs(app.instance_path, exist_ok=True)
-    init_db()
-    seed_data()
+    initialize_database()
     app.run(
         debug=os.environ.get("FLASK_DEBUG") == "1",
         host=os.environ.get("HOST", "127.0.0.1"),

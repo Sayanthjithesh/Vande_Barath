@@ -37,6 +37,25 @@
             <button type="submit" class="secondary-button">Sign out</button>
         </form>
     </div>
+    <section class="booking-claim">
+        <div>
+            <span class="section-kicker">BOOKING FROM BEFORE YOUR ACCOUNT?</span>
+            <p>Enter its PNR to link it here. It must have been booked with {{ session.get('user_email') }}.</p>
+        </div>
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+        <p class="form-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>
+        {% endfor %}
+        {% endwith %}
+        <form method="post" action="{{ url_for('claim_booking') }}" class="booking-claim-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="claim-pnr">10-character PNR
+                <input id="claim-pnr" name="pnr" type="text" minlength="10" maxlength="10"
+                       autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+            </label>
+            <button class="secondary-button" type="submit">Link booking</button>
+        </form>
+    </section>
     <div class="dashboard-section-heading">
         <div><span class="section-kicker">BOOKING HISTORY</span><h2>Your journeys</h2></div>
         <span>{{ bookings|length }} saved booking(s)</span>
@@ -45,7 +64,7 @@
     <section class="empty-state dashboard-empty">
         <span class="empty-illustration">↗</span>
         <h2>Your next journey starts here.</h2>
-        <p>Bookings made while signed in are saved here with passenger and seat details. Guest bookings remain available through PNR lookup.</p>
+        <p>Bookings made after you create an account are saved here with passenger and seat details.</p>
         <a class="primary-button" href="{{ url_for('home') }}">Search trains →</a>
     </section>
     {% else %}

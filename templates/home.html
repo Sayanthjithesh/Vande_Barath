@@ -42,7 +42,7 @@
             <div class="search-bottom">
                 <div class="field date-field">
                     <label class="field-label" for="journey-date">JOURNEY DATE</label>
-                    <input id="journey-date" type="date" name="date" value="{{ journey_date or '' }}" required>
+                    <input id="journey-date" type="date" name="date" value="{{ today }}" min="{{ today }}" max="{{ latest_journey_date }}" required>
                 </div>
                 <button class="primary-button search-button" type="submit">Find trains <span>→</span></button>
             </div>

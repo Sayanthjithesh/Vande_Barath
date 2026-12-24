@@ -8,7 +8,8 @@ A Python Flask-based railway reservation system with:
 - Interactive coach seat map, passenger details, timed seat holds, and simulated checkout
 - Coordinate-based route maps and scheduled stop timelines
 - Passenger accounts, booking history, PNR lookup, and tricolor-branded ticket PDFs with the Vande Barath logo
-- Sample timetables across 18 stations and 15 services (demo schedules, not live railway data)
+- Daily demo connector schedules between all 18 stations, plus sample services (not live railway data)
+- Account registration/sign-in required before searching or booking; account-linked booking history
 - Simulated bookings and payments; no real payment credentials are collected
 - Automated tests (pytest)
 
@@ -32,17 +33,33 @@ run.bat
 **Manual (any OS):**
 ```bash
 pip install -r requirements.txt
-python -c "import app as app_module, os; os.makedirs(app_module.app.instance_path, exist_ok=True); app_module.init_db(); app_module.seed_data()"
+python -c "import app as app_module, os; os.makedirs(app_module.app.instance_path, exist_ok=True); app_module.initialize_database()"
 python app.py
 ```
 
 Then open: **http://localhost:5000**
 
+## Deploy on Vercel with persistent bookings
+
+Vercel's application filesystem is not a persistent database. The live app uses Supabase PostgreSQL:
+
+1. Create a Supabase project. From the project dashboard, click **Connect**, choose **Direct → Transaction pooler**, and copy its connection string. Replace its password placeholder with your Supabase database password. URL-encode special characters in the password if needed.
+2. Initialize the new/empty Supabase database:
+   ```powershell
+   python .\setup_supabase.py
+   ```
+   When prompted, paste the URL-encoded Transaction Pooler URI; it is visible in the terminal. The setup script creates the PostgreSQL schema and demo schedules, and refuses to run if any app table already contains data.
+   To add newly introduced demo schedules to a database that is already initialized, run `python .\setup_supabase.py --extend-schedule`. This mode only inserts missing rows and does not delete or update existing data.
+3. In the Vercel project's **Settings → Environment Variables**, add `SUPABASE_DATABASE_URL` with the same connection string and `SECRET_KEY` with a long, random value used to secure Flask sessions.
+4. Redeploy the Vercel project.
+
+Vercel requests connect to Supabase PostgreSQL and do not write booking data to the deployment filesystem. If the remote database has not been initialized, the app returns a configuration error rather than showing empty schedules. Existing local SQLite or previous Vercel bookings are not copied automatically. Keep the database URL and secret key in environment settings; never put them in browser code or source control. Local development continues to use `instance/reservation.db`.
+
 ## What it does
 
-1. Installs Flask + pytest
-2. Creates a SQLite database (`instance/reservation.db`) — **no MySQL setup needed**
-3. Seeds demo train services, coach layouts, fares, and hero ads
+1. Installs Flask, Psycopg, and pytest
+2. Uses local SQLite (`instance/reservation.db`) or the configured Supabase database
+3. Seeds demo schedules locally; use `setup_supabase.py` to initialize Supabase
 4. Runs the automated tests
 5. Starts the web server
 
@@ -53,7 +70,9 @@ Then open: **http://localhost:5000**
 3. Enter passenger details and a confirmation email. Selected seats are held for 15 minutes.
 4. Choose a simulated payment result. Successful simulation confirms the booking, sends a confirmation email when SMTP is configured, and displays a Vande Barath confirmation popup. Failed or expired attempts release the seats.
 5. Review the PNR and download a branded, clearly marked demo ticket PDF. The reservation is not valid for travel.
-6. Sign in before booking to save passenger, seat, fare, and PNR details in the **Bookings** section. Guest bookings remain available through PNR lookup.
+6. Create an account or sign in before entering the booking app. New bookings are linked to that account and appear with passenger, seat, fare, and PNR details in the **Bookings** section.
+7. Link an older booking with its PNR if it was booked using the same email address as the account.
+8. Demo schedules run every day for every distinct pair of seeded stations, with bookings supported through December 31, 2027. These are sample schedules, not live railway data.
 
 ## Confirmation email setup
 
@@ -73,7 +92,7 @@ Use your provider's SMTP host and an app-specific password where required. Do no
 
 ### Other notification options
 
-The app also keeps booking details in SQLite and exposes them through the PNR lookup and signed-in **Bookings** section, so email is not required to retrieve a ticket. SMS can be added through an SMS provider; WhatsApp delivery requires the official WhatsApp Business Cloud API (or a provider such as Twilio), recipient opt-in, provider credentials, and approved message templates. No SMS or WhatsApp messages are sent unless that provider is configured.
+The app also keeps booking details in its configured database and exposes them through the PNR lookup and signed-in **Bookings** section, so email is not required to retrieve a ticket. SMS can be added through an SMS provider; WhatsApp delivery requires the official WhatsApp Business Cloud API (or a provider such as Twilio), recipient opt-in, provider credentials, and approved message templates. No SMS or WhatsApp messages are sent unless that provider is configured.
 
 ## Routes
 
@@ -85,7 +104,8 @@ The app also keeps booking details in SQLite and exposes them through the PNR lo
 | `/seat-map/VB2001?class=CC&from=NDLS&to=BSB&date=2026-12-25` | BookMyShow-style 3D seat map |
 | `/account` | Passenger registration and sign-in |
 | `/dashboard` | Account-linked booking history |
-| `/bookings` | Booking lookup for guests; signed-in history with passenger details and ticket links |
+| `/bookings` | Signed-in booking history with passenger details and ticket links |
+| `/bookings/claim` | Link an earlier booking using its PNR and the account's email |
 | `/api/book` | Create a pending booking and hold seats (POST JSON) |
 | `/payment/<PNR>` | Complete a simulated payment |
 | `/api/payments` | Process a simulated payment (POST JSON) |
@@ -103,7 +123,8 @@ Tests run against a temporary SQLite database — no external services required.
 ## Tech stack
 
 - Python 3.13 + Flask 3.1.3
-- SQLite (zero-config database)
+- SQLite locally; Supabase PostgreSQL for persistent Vercel deployments
+- Psycopg 3 for PostgreSQL access
 - PyTest for automated testing
 - Vanilla HTML/CSS/JS (no build step)
 

@@ -7,16 +7,16 @@
     <div class="account-intro">
         <span class="section-kicker">PASSENGER ACCOUNT</span>
         <h1>Your journeys,<br><em>all together.</em></h1>
-        <p>Sign in to review account-linked bookings or create an account for your next journey.</p>
+        <p>Create an account or sign in before searching and booking your journey.</p>
         <p class="account-note">Passwords are stored as secure hashes. This is a demo reservation app.</p>
     </div>
     <div class="account-card">
         <div class="account-tabs" role="tablist" aria-label="Account action">
-            <button type="button" class="account-tab active" role="tab" aria-selected="true" data-panel="login-panel">Sign in</button>
-            <button type="button" class="account-tab" role="tab" aria-selected="false" data-panel="register-panel">Create account</button>
+            <button type="button" class="account-tab {% if not show_register %}active{% endif %}" role="tab" aria-selected="{{ 'false' if show_register else 'true' }}" data-panel="login-panel">Sign in</button>
+            <button type="button" class="account-tab {% if show_register %}active{% endif %}" role="tab" aria-selected="{{ 'true' if show_register else 'false' }}" data-panel="register-panel">Create account</button>
         </div>
         {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
-        <section id="login-panel" class="account-panel">
+        <section id="login-panel" class="account-panel" {% if show_register %}hidden{% endif %}>
             <h2>Welcome back</h2>
             <form method="post" action="{{ url_for('account') }}" class="account-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -28,7 +28,7 @@
                 <button class="primary-button" type="submit">Sign in →</button>
             </form>
         </section>
-        <section id="register-panel" class="account-panel" hidden>
+        <section id="register-panel" class="account-panel" {% if not show_register %}hidden{% endif %}>
             <h2>Create a passenger account</h2>
             <form method="post" action="{{ url_for('account') }}" class="account-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -61,8 +61,5 @@ document.querySelectorAll(".account-tab").forEach(tab => {
         });
     });
 });
-{% if show_register %}
-document.querySelector('[data-panel="register-panel"]').click();
-{% endif %}
 </script>
 {% endblock %}
